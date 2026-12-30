@@ -1,0 +1,11 @@
+# Secrets and per-user runtime data: never commit
+accounts.json
+state.json
+profiles/
+logs/
+.kiro-cwd/
+.bak-*/
+.env
+*.log
+node_modules/
+.DS_Store

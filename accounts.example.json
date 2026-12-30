@@ -1,0 +1,6 @@
+{
+  "accounts": [
+    { "id": "default", "label": "kiro-cli login", "type": "login" },
+    { "id": "apikey-1", "label": "backup KIRO_API_KEY", "type": "api_key", "apiKey": "ksk_REPLACE_ME" }
+  ]
+}

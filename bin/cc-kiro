@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# cc-kiro: start the cc_adapt gateway if it is not running, then run Claude Code through it.
+# Arguments go to claude unchanged, e.g.  cc-kiro --model claude-opus-5-5   or   cc-kiro -p "..."
+# Gateway helpers:
+#   cc-kiro --accounts          Show configured Kiro accounts & failover status
+#   cc-kiro --use <account_id>  Switch active Kiro account
+#   cc-kiro --reset-accounts    Clear cooldowns and switch back to the primary account
+#   cc-kiro --stop              Stop the background gateway
+set -u
+
+# Resolve the real code directory even when invoked through a symlink.
+SRC="${BASH_SOURCE[0]}"
+while [ -L "$SRC" ]; do
+  T="$(readlink "$SRC")"
+  case "$T" in /*) SRC="$T" ;; *) SRC="$(cd "$(dirname "$SRC")" && pwd)/$T" ;; esac
+done
+CODE_DIR="$(cd "$(dirname "$SRC")/.." && pwd)"
+
+export CC_ADAPT_HOME="${CC_ADAPT_HOME:-$HOME/cc_adapt}"
+export PATH="$HOME/.local/bin:$PATH"
+PORT="${CC_ADAPT_PORT:-8787}"
+NODE="${NODE:-$(command -v node || true)}"
+CLAUDE="${CLAUDE_BIN:-$(command -v claude || echo "$HOME/.local/bin/claude")}"
+
+need() { echo "cc-kiro: $1" >&2; exit 1; }
+[ -n "$NODE" ] || need "Node.js 18+ not found (set NODE=/path/to/node)"
+
+health() { curl -s -o /dev/null "http://127.0.0.1:$PORT/health"; }
+
+start_gateway() {
+  health && return 0
+  command -v "${KIRO_BIN:-kiro-cli}" >/dev/null 2>&1 || [ -x "$HOME/.local/bin/kiro-cli" ] \
+    || need "kiro-cli not found. Install it from https://kiro.dev and run: kiro-cli login"
+  mkdir -p "$CC_ADAPT_HOME/logs"
+  nohup "$NODE" "$CODE_DIR/gateway.mjs" >> "$CC_ADAPT_HOME/logs/run.log" 2>&1 < /dev/null &
+  for _ in $(seq 1 120); do health && return 0; sleep 0.5; done
+  need "the gateway did not start; see $CC_ADAPT_HOME/logs/run.log"
+}
+
+pretty() { "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.stringify(JSON.parse(s),null,2))}catch{console.log(s)}})'; }
+
+case "${1:-}" in
+  --accounts) start_gateway; curl -s "http://127.0.0.1:$PORT/health" | pretty; exit 0 ;;
+  --use)
+    [ -n "${2:-}" ] || { echo "Usage: cc-kiro --use <account_id>" >&2; exit 2; }
+    start_gateway
+    curl -s -X POST "http://127.0.0.1:$PORT/admin/switch" -H 'content-type: application/json' \
+      -d "{\"account\":\"$2\"}" | pretty; exit 0 ;;
+  --reset-accounts)
+    start_gateway
+    curl -s -X POST "http://127.0.0.1:$PORT/admin/reset" -H 'content-type: application/json' -d '{}' | pretty; exit 0 ;;
+  --stop)
+    pkill -f "$CODE_DIR/gateway.mjs" && echo "cc-kiro: gateway stopped" || echo "cc-kiro: gateway not running"; exit 0 ;;
+esac
+
+[ -x "$CLAUDE" ] || command -v "$CLAUDE" >/dev/null 2>&1 \
+  || need "Claude Code not found. Install: npm i -g @anthropic-ai/claude-code (or set CLAUDE_BIN)"
+start_gateway
+
+export ANTHROPIC_BASE_URL="http://127.0.0.1:$PORT"
+export ANTHROPIC_AUTH_TOKEN="${CC_ADAPT_TOKEN:-cc-adapt}"
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+exec "$CLAUDE" "$@"
